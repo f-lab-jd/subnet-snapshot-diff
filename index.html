@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Subnet Snapshot Diff</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #18251f; background: #f7f8f5; }
+    main { max-width: 1136px; margin: 25px auto 56px; padding: 0 24px; }
+    h1 { font-size: clamp(2rem, 5vw, 3.1rem); letter-spacing: -.055em; line-height: 1.1; margin: 0; }
+    h2 { font-size: 1.15rem; margin: 1.25rem 0 .5rem; }
+    .intro { color: #4a5b52; margin: .5rem 0 0; }
+    .form-actions, .result-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 1.15rem 0 .8rem; }
+    label { display: grid; gap: 4px; flex: 1 1 118px; font-weight: 650; }
+    .storage-option { display: flex; flex: 0 0 100%; gap: 6px; align-items: center; font-size: .92rem; }
+    .storage-option input { accent-color: #174b37; }
+    input, button { font: inherit; border: 1px solid #86988c; border-radius: 7px; padding: 7px 10px; }
+    input { min-width: 0; }
+    button { background: #174b37; color: white; cursor: pointer; }
+    button.secondary { background: #fff; color: #174b37; }
+    button:disabled { opacity: .5; cursor: wait; }
+    a { color: #174b37; font-weight: 650; }
+    #status { background: #e9eee9; padding: 8px 12px; border-radius: 6px; margin: 0 0 10px; }
+    #status.simulated { background: #fcf0d4; color: #613d0b; }
+    #status.error { color: #8a211f; background: #f8e9e6; }
+    #download-note { font-size: .9rem; color: #44594d; }
+    .metrics, .blocks { display: grid; gap: 8px; }
+    .metrics { grid-template-columns: repeat(auto-fit, minmax(142px, 1fr)); }
+    .blocks { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
+    .metric, .block { background: #fff; border: 1px solid #dae3dc; border-radius: 8px; padding: 9px 11px; }
+    .metric strong { display: block; font-size: 1.5rem; color: #174b37; }
+    .metric span, .block p { font-size: .9rem; color: #44594d; }
+    .block p { margin: 2px 0; }
+    code { font: .82rem ui-monospace, monospace; overflow-wrap: anywhere; }
+    .block code { color: #2f5543; }
+    details { margin: 0 0 10px; }
+    summary { cursor: pointer; color: #174b37; font-weight: 650; }
+    pre { overflow: auto; max-height: 320px; color: #dbece0; background: #142d23; padding: 14px; border-radius: 8px; font: .91rem/1.5 ui-monospace, monospace; }
+    .scroll { overflow: auto; }
+    table { width: 100%; border-collapse: collapse; background: white; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #dce4dc; vertical-align: top; }
+    th { text-transform: capitalize; }
+    td { overflow-wrap: anywhere; }
+    .unknown { color: #613d0b; background: #fcf0d4; font-weight: 700; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Subnet Snapshot Diff</h1>
+  <p class="intro">Compare subnet membership and validator permits at two finalized Finney blocks.</p>
+  <form id="live">
+    <label>NetUID<input name="netuid" value="1" inputmode="numeric" required></label>
+    <label>Earlier block<input name="before" value="9592562" required></label>
+    <label>Later block<input name="after" value="9642956" required></label>
+    <div class="form-actions">
+      <button>Compare live</button>
+      <button class="secondary" id="example" type="button">Replay verified data</button>
+      <button class="secondary" id="unknown-example" type="button">Simulate a missing permit</button>
+    </div>
+    <label class="storage-option"><input type="checkbox" name="check_storage"> Cross-check against chain storage</label>
+  </form>
+  <p id="status" role="status"></p>
+  <div class="result-actions">
+    <a id="download" download="subnet-diff.json" hidden>Download evidence JSON</a>
+    <span id="download-note" aria-live="polite"></span>
+  </div>
+  <details id="json" hidden>
+    <summary>Inspect evidence JSON</summary>
+    <pre id="json-content"></pre>
+  </details>
+  <div id="result"></div>
+</main>
+<script>
+  const form = document.querySelector("#live");
+  const result = document.querySelector("#result");
+  const statusLine = document.querySelector("#status");
+  const download = document.querySelector("#download");
+  const downloadNote = document.querySelector("#download-note");
+  const jsonPanel = document.querySelector("#json");
+  const jsonContent = document.querySelector("#json-content");
+  const headings = {
+    uid_replacements: "UID replacements",
+    hotkeys_added: "Hotkeys added",
+    hotkeys_removed: "Hotkeys removed",
+    hotkey_uid_moves: "Hotkey UID moves",
+    validator_permit_changes: "Validator permit changes",
+    unknown_validator_permits: "Unknown validator permits",
+  };
+
+  function addTable(label, rows) {
+    const heading = document.createElement("h2");
+    heading.textContent = label;
+    result.append(heading);
+    const wrapper = document.createElement("div");
+    wrapper.className = "scroll";
+    const table = document.createElement("table");
+    const header = table.createTHead().insertRow();
+    const keys = Object.keys(rows[0]);
+    for (const key of keys) {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = key.replaceAll("_", " ");
+      header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const row of rows) {
+      const entry = body.insertRow();
+      for (const key of keys) {
+        const cell = entry.insertCell();
+        cell.textContent = row[key] ?? "Unknown";
+        if (row[key] === null) cell.className = "unknown";
+      }
+    }
+    wrapper.append(table);
+    result.append(wrapper);
+  }
+
+  function addSummary(data) {
+    const blocks = document.createElement("div");
+    blocks.className = "blocks";
+    for (const [label, block] of [["Earlier", data.before], ["Later", data.after]]) {
+      const card = document.createElement("div");
+      card.className = "block";
+      const title = document.createElement("strong");
+      title.textContent = label + " · " + block.height.toLocaleString("en-US");
+      const hash = document.createElement("code");
+      hash.textContent = block.hash;
+      const coverage = document.createElement("p");
+      coverage.textContent = block.rows + " of " + block.membership_evidence.member_count + " official UIDs · "
+        + block.permits_true + " permitted · "
+        + block.permits_false + " denied · " + block.permits_unknown + " unknown";
+      card.append(title, document.createElement("br"), hash, coverage);
+      if (data.mode !== "simulated" && (block.storage_cross_checked || block.permits_unknown > 0)) {
+        const check = document.createElement("p");
+        check.textContent = block.storage_cross_checked
+          ? "Matched chain storage"
+          : "Chain storage cross-check incomplete";
+        card.append(check);
+      }
+      blocks.append(card);
+    }
+    const captions = document.createElement("h2");
+    captions.textContent = "Changes between snapshots";
+    const metrics = document.createElement("div");
+    metrics.className = "metrics";
+    for (const [key, label] of Object.entries(headings)) {
+      const card = document.createElement("div");
+      card.className = "metric";
+      const number = document.createElement("strong");
+      number.textContent = data.counts[key];
+      const caption = document.createElement("span");
+      caption.textContent = label;
+      card.append(number, caption);
+      metrics.append(card);
+    }
+    result.append(blocks, captions, metrics);
+  }
+
+  async function compare(url) {
+    for (const button of form.querySelectorAll("button")) button.disabled = true;
+    statusLine.textContent = "Loading comparison…";
+    statusLine.className = "";
+    result.replaceChildren();
+    if (download.href) URL.revokeObjectURL(download.href);
+    download.hidden = true;
+    download.removeAttribute("href");
+    downloadNote.textContent = "";
+    jsonPanel.hidden = true;
+    jsonPanel.open = false;
+    try {
+      const response = await fetch(url);
+      const data = await response.json();
+      if (data.status !== "ok") throw new Error(data.code + " · " + data.message);
+      const simulated = data.mode === "simulated";
+      if (simulated) {
+        statusLine.textContent = "Simulated input · " + data.simulation + " Live evidence is unchanged.";
+        statusLine.className = "simulated";
+      } else {
+        const source = data.mode === "offline" ? "Verified snapshot replay" : "Live public RPC";
+        statusLine.textContent = `${source} · Finney · NetUID ${data.netuid} · Finalized through ${data.finalized_head.height.toLocaleString("en-US")}`;
+      }
+      addSummary(data);
+      if (simulated) {
+        addTable("Missing evidence in the later snapshot", data.changes.unknown_validator_permits.map(
+          row => ({...row, validator_permit: null})
+        ));
+      }
+      const sections = [
+        "hotkey_uid_moves", "uid_replacements", "hotkeys_added", "hotkeys_removed",
+        "validator_permit_changes", "unknown_validator_permits",
+      ];
+      for (const key of sections) {
+        if (simulated && key === "unknown_validator_permits") continue;
+        if (data.changes[key].length) addTable(headings[key], data.changes[key]);
+      }
+      if (!simulated) {
+        const evidence = JSON.stringify(data, null, 2);
+        jsonContent.textContent = evidence;
+        jsonPanel.hidden = false;
+        download.href = URL.createObjectURL(new Blob([evidence], {type: "application/json"}));
+        download.hidden = false;
+      }
+    } catch (error) {
+      statusLine.textContent = error.message;
+      statusLine.className = "error";
+    } finally {
+      for (const button of form.querySelectorAll("button")) button.disabled = false;
+    }
+  }
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    compare("/compare?" + new URLSearchParams(new FormData(form)));
+  });
+  document.querySelector("#example").addEventListener("click", () => compare("/example"));
+  document.querySelector("#unknown-example").addEventListener("click", () => compare("/unknown-example"));
+  download.addEventListener("click", () => { downloadNote.textContent = "Evidence JSON download started."; });
+  compare("/example");
+</script>
+</body>
+</html>
